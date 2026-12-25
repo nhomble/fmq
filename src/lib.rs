@@ -75,9 +75,16 @@ pub fn fmq_reader<R: BufRead>(expr: &str, reader: R, init: bool) -> Result<Strin
 }
 
 /// Always treats the result as the new frontmatter (used by --in-place).
-/// Errors (without producing output) if the result is not an object, or if the
-/// expression selects or builds something other than the whole frontmatter.
+/// Errors (without producing output) if the result is not an object or would
+/// drop fields.
 pub fn fmq_document(expr: &str, markdown: &str, init: bool) -> Result<String, Error> {
+    if query::drops_fields(expr) {
+        return Err(Error::Query(
+            "expression would drop other frontmatter fields; \
+             use a full path, e.g. `.author.name = \"x\"`"
+                .into(),
+        ));
+    }
     let doc = extract(markdown, init)?;
     let frontmatter: &str = if doc.frontmatter.is_empty() {
         "{}"
@@ -85,15 +92,7 @@ pub fn fmq_document(expr: &str, markdown: &str, init: bool) -> Result<String, Er
         &doc.frontmatter
     };
     let result = run(expr, frontmatter)?;
-    let output = to_document(&result, &doc.body)?;
-    if !query::outputs_whole_document(expr) {
-        return Err(Error::Query(
-            "expression must output the whole frontmatter, or other fields would be lost; \
-             use a full path, e.g. `.author.name = \"x\"` instead of `.author | .name = \"x\"`"
-                .into(),
-        ));
-    }
-    Ok(output)
+    to_document(&result, &doc.body)
 }
 
 fn to_document(result: &serde_json::Value, body: &str) -> Result<String, Error> {

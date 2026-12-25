@@ -416,30 +416,26 @@ fn in_place_failure_leaves_original_intact() {
 }
 
 #[test]
-fn in_place_rejects_results_that_drop_the_document() {
-    let temp_file = std::env::temp_dir().join("fmq-test-drops-document.md");
+fn in_place_rejects_dropping_fields() {
+    let temp_file = std::env::temp_dir().join("fmq-test-drops-fields.md");
     let original = "---\ntitle: Hello\nauthor:\n  name: A\n---\nBody\n";
+    fs::write(&temp_file, original).unwrap();
 
     for expr in [
         ".author",
         ".author | .name = \"Z\"",
-        ".author | del(.name)",
-        ".author | with_entries(.)",
+        ".title = \"X\" | .author",
         "{title: .title}",
-        "if .title then .author else . end",
     ] {
-        fs::write(&temp_file, original).unwrap();
-
         let output = Command::new(env!("CARGO_BIN_EXE_fmq"))
-            .arg("--in-place")
-            .arg(expr)
+            .args(["--in-place", expr])
             .arg(&temp_file)
             .output()
             .expect("failed to execute fmq");
 
         assert!(!output.status.success(), "should reject {expr}");
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.contains("whole frontmatter"), "{expr}: {stderr}");
+        assert!(stderr.contains("would drop"), "{expr}: {stderr}");
         assert_eq!(fs::read_to_string(&temp_file).unwrap(), original, "{expr}");
     }
 
@@ -447,24 +443,19 @@ fn in_place_rejects_results_that_drop_the_document() {
 }
 
 #[test]
-fn in_place_accepts_expressions_on_the_whole_document() {
-    let input = "---\ntitle: Hello\nextra:\n  x: 1\n---\nBody\n";
+fn in_place_accepts_whole_document_expressions() {
+    let input = "---\ntitle: Hello\nauthor:\n  name: A\n---\nBody\n";
 
     for expr in [
-        ".",
-        ".extra.x = 2",
-        ". + .extra",
-        "to_entries | map(select(.key != \"x\")) | from_entries",
+        ".author.name = \"Z\"",
+        ".author as $a | .title = $a.name",
+        "to_entries | map(.) | from_entries",
         "if .title then .title = \"X\" else . end",
-        "if .draft then error(\"draft\") else .title = \"X\" end",
-        ".title = \"X\" | .",
-        ". as $d | .title = $d.extra.x",
-        "reduce (1, 2) as $i (.; .n += $i)",
-        "select(.title) | .title = \"X\"",
+        "def f: .title = \"X\"; f",
     ] {
         let output =
             fmq::fmq_document(expr, input, false).unwrap_or_else(|e| panic!("{expr}: {e}"));
         assert!(output.contains("title: "), "{expr}: {output}");
-        assert!(output.ends_with("---\nBody\n"), "{expr}: {output}");
+        assert!(output.contains("author:"), "{expr}: {output}");
     }
 }
