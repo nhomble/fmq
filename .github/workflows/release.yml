@@ -68,3 +68,14 @@ jobs:
         with:
           files: artifacts/*
           generate_release_notes: true
+
+  bump-tap:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - uses: nhomble/homebrew-tap/bump@main
+        with:
+          formula: fmq
+          tag: ${{ github.ref_name }}
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
