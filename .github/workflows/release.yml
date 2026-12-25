@@ -71,10 +71,11 @@ jobs:
 
   bump-tap:
     needs: release
-    permissions:
-      contents: read
-    uses: ./.github/workflows/bump-tap.yml
-    with:
-      tag: ${{ github.ref_name }}
-    secrets:
-      HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - uses: nhomble/homebrew-tap/bump@main
+        with:
+          formula: fmq
+          tag: ${{ github.ref_name }}
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
