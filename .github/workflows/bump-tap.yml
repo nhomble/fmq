@@ -1,13 +1,30 @@
 name: Bump Homebrew Tap
 
+# Called by release.yml once the release assets are uploaded. Do not trigger on
+# `release: published`: a release published by hand fires before assets exist.
 on:
-  release:
-    types: [published]
+  workflow_call:
+    inputs:
+      tag:
+        description: "Release tag to bump to (e.g. v0.3.0)"
+        required: true
+        type: string
+    secrets:
+      HOMEBREW_TAP_TOKEN:
+        required: true
   workflow_dispatch:
     inputs:
       tag:
         description: "Release tag to bump to (e.g. v0.3.0)"
         required: true
+        type: string
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash # explicit bash enables pipefail; the default shell does not
 
 jobs:
   bump:
@@ -15,8 +32,11 @@ jobs:
     steps:
       - name: Resolve tag
         id: tag
+        env:
+          TAG: ${{ inputs.tag }}
         run: |
-          TAG="${{ github.event.release.tag_name || inputs.tag }}"
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+.][0-9A-Za-z.+-]+)?$ ]] \
+            || { echo "::error::invalid release tag: $TAG"; exit 1; }
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
 
@@ -33,11 +53,16 @@ jobs:
           TAG: ${{ steps.tag.outputs.tag }}
         run: |
           base="https://github.com/${{ github.repository }}/releases/download/${TAG}"
-          arm=$(curl -sfL "${base}/fmq-aarch64-apple-darwin.tar.gz" | shasum -a 256 | cut -d' ' -f1)
-          amd=$(curl -sfL "${base}/fmq-x86_64-apple-darwin.tar.gz"   | shasum -a 256 | cut -d' ' -f1)
-          [ -n "$arm" ] && [ -n "$amd" ] || { echo "missing asset"; exit 1; }
-          echo "arm=$arm" >> "$GITHUB_OUTPUT"
-          echo "amd=$amd" >> "$GITHUB_OUTPUT"
+          # Download to a file first, so a failed download is never hashed.
+          for pair in arm:aarch64 amd:x86_64; do
+            asset="fmq-${pair#*:}-apple-darwin.tar.gz"
+            curl -fsSL --retry 5 --retry-delay 5 -o "$asset" "${base}/${asset}" \
+              || { echo "::error::could not download $asset"; exit 1; }
+            tar -tzf "$asset" fmq > /dev/null \
+              || { echo "::error::$asset does not contain the fmq binary"; exit 1; }
+            sha=$(shasum -a 256 "$asset" | cut -d' ' -f1)
+            echo "${pair%%:*}=$sha" >> "$GITHUB_OUTPUT"
+          done
 
       - name: Update formula
         env:
@@ -56,11 +81,13 @@ jobs:
               ("fmq-aarch64-apple-darwin.tar.gz", os.environ["ARM_SHA"]),
               ("fmq-x86_64-apple-darwin.tar.gz",   os.environ["AMD_SHA"]),
           ]:
-              text = re.sub(
+              text, n = re.subn(
                   rf'({re.escape(asset)}"\s*\n\s+sha256 ")[a-f0-9]+',
                   rf'\g<1>{sha}',
                   text,
               )
+              if n != 1:
+                  raise SystemExit(f"expected one sha256 for {asset}, found {n}")
           p.write_text(text)
           PY
 
@@ -70,6 +97,10 @@ jobs:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           V: ${{ steps.tag.outputs.version }}
         run: |
+          if git diff --quiet -- Formula/fmq.rb; then
+            echo "formula already up to date"
+            exit 0
+          fi
           BRANCH="bump/fmq-${V}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
