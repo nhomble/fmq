@@ -18,6 +18,12 @@ pub struct Document {
     pub body: String,
 }
 
+/// Trailing whitespace is allowed, but an indented `---` is content (e.g. a
+/// line inside a YAML block scalar).
+fn is_delimiter(line: &str) -> bool {
+    line.trim_end() == "---"
+}
+
 pub fn extract(markdown: &str, allow_empty: bool) -> Result<Document, ParseError> {
     extract_reader(markdown.as_bytes(), true, allow_empty)
 }
@@ -32,7 +38,7 @@ pub fn extract_reader<R: BufRead>(
         .read_line(&mut first_line)
         .map_err(|e| ParseError(e.to_string()))?;
 
-    if first_line.trim() != "---" {
+    if !is_delimiter(&first_line) {
         if allow_empty {
             let mut body = first_line;
             reader
@@ -57,7 +63,7 @@ pub fn extract_reader<R: BufRead>(
             return Err(ParseError("unclosed frontmatter".into()));
         }
 
-        if line.trim() == "---" {
+        if is_delimiter(&line) {
             break;
         }
 
