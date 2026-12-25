@@ -17,28 +17,85 @@ impl Error for QueryError {}
 use jaq_syn::filter::{BinaryOp, Filter};
 use jaq_syn::MathOp;
 
-/// True if the expression's final pipe stage is an update, i.e. its output
-/// is intended to be the whole (modified) frontmatter object.
+/// True if the expression updates the frontmatter and outputs all of it, i.e.
+/// its output is intended to be the whole (modified) frontmatter object.
 pub fn is_mutation(expr: &str) -> bool {
+    check_body(expr, |f| keeps_root(f) && has_update(f))
+}
+
+/// True if the expression's output is derived from the whole frontmatter,
+/// not from a field of it or a newly built value.
+pub(crate) fn outputs_whole_document(expr: &str) -> bool {
+    check_body(expr, keeps_root)
+}
+
+fn check_body(expr: &str, check: impl Fn(&Filter) -> bool) -> bool {
     let (main, errs) = jaq_parse::parse(expr, jaq_parse::main());
     match main {
-        Some(m) if errs.is_empty() => is_update(&m.body.0),
+        Some(m) if errs.is_empty() => check(&m.body.0),
         _ => false, // run() reports the parse error
     }
 }
 
-fn is_update(f: &Filter) -> bool {
+fn is_update_call(name: &str) -> bool {
+    matches!(
+        name,
+        "del" | "delpaths" | "setpath" | "with_entries" | "map_values" | "from_entries"
+    )
+}
+
+/// Conservative: anything not recognized counts as losing the root.
+fn keeps_root(f: &Filter) -> bool {
     match f {
-        Filter::Binary(_, BinaryOp::Pipe(_), r) => is_update(&r.0),
+        Filter::Id | Filter::Binary(_, BinaryOp::Assign(_), _) => true,
+        // `x as $v | r` runs r on the original input
+        Filter::Binary(_, BinaryOp::Pipe(Some(_)), r) => keeps_root(&r.0),
+        Filter::Binary(l, BinaryOp::Pipe(None) | BinaryOp::Alt | BinaryOp::Comma, r) => {
+            keeps_root(&l.0) && keeps_root(&r.0)
+        }
+        Filter::Binary(l, BinaryOp::Math(MathOp::Add | MathOp::Mul), r) => {
+            keeps_root(&l.0) || keeps_root(&r.0)
+        }
+        Filter::Ite(branches, otherwise) => {
+            branches.iter().all(|(_, then)| keeps_root(&then.0))
+                && otherwise.as_ref().is_none_or(|f| keeps_root(&f.0))
+        }
+        Filter::Fold(_, fold) => keeps_root(&fold.init.0) && keeps_root(&fold.f.0),
+        Filter::Try(f) => keeps_root(&f.0),
+        Filter::Call(name, _) => {
+            is_update_call(name)
+                || matches!(
+                    name.as_str(),
+                    "select" | "to_entries" | "map" | "sort_by" | "reverse" | "walk" | "debug"
+                )
+                // never produce an output
+                || matches!(name.as_str(), "empty" | "error")
+        }
+        _ => false,
+    }
+}
+
+/// Only meaningful for filters that keep the root.
+fn has_update(f: &Filter) -> bool {
+    match f {
         Filter::Binary(_, BinaryOp::Assign(_), _) => true,
-        Filter::Binary(l, BinaryOp::Math(MathOp::Add | MathOp::Mul), r) => matches!(
-            (&l.0, &r.0),
-            (Filter::Id, Filter::Object(_)) | (Filter::Object(_), Filter::Id)
-        ),
-        Filter::Call(name, _) => matches!(
-            name.as_str(),
-            "del" | "delpaths" | "setpath" | "with_entries" | "map_values" | "from_entries"
-        ),
+        Filter::Binary(_, BinaryOp::Pipe(Some(_)), r) => has_update(&r.0),
+        Filter::Binary(l, BinaryOp::Pipe(None) | BinaryOp::Alt, r) => {
+            has_update(&l.0) || has_update(&r.0)
+        }
+        Filter::Binary(l, BinaryOp::Math(MathOp::Add | MathOp::Mul), r) => {
+            matches!(l.0, Filter::Object(_))
+                || matches!(r.0, Filter::Object(_))
+                || has_update(&l.0)
+                || has_update(&r.0)
+        }
+        Filter::Ite(branches, otherwise) => {
+            branches.iter().any(|(_, then)| has_update(&then.0))
+                || otherwise.as_ref().is_some_and(|f| has_update(&f.0))
+        }
+        Filter::Fold(_, fold) => has_update(&fold.f.0),
+        Filter::Try(f) => has_update(&f.0),
+        Filter::Call(name, _) => is_update_call(name),
         _ => false,
     }
 }
@@ -184,6 +241,11 @@ mod tests {
         assert!(!is_mutation(".title = \"x\" | .title"));
         assert!(!is_mutation(".author"));
         assert!(!is_mutation("{a: .title}"));
+        assert!(!is_mutation(".author | .name = \"Z\""));
+        assert!(!is_mutation(".author + {x: 1}"));
+        assert!(!is_mutation("if .a then .b = 1 else .c end"));
+        assert!(!is_mutation("to_entries"));
+        assert!(!is_mutation("."));
     }
 
     #[test]
@@ -195,6 +257,11 @@ mod tests {
         assert!(is_mutation("to_entries | from_entries"));
         assert!(is_mutation(".a = 1 | .b = 2"));
         assert!(is_mutation("def f: .; .a = 1"));
+        assert!(is_mutation(".a = 1 | ."));
+        assert!(is_mutation(". + {x: 1} + {y: 2}"));
+        assert!(is_mutation("if .a then .b = 1 else . end"));
+        assert!(is_mutation(".x as $x | .y = $x"));
+        assert!(is_mutation("reduce (1, 2) as $i (.; .n += $i)"));
     }
 
     #[test]
