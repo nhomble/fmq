@@ -4,6 +4,15 @@ jq for markdown frontmatter.
 
 ## Install
 
+### Windows
+
+With [Scoop](https://scoop.sh):
+
+```powershell
+scoop bucket add nhomble https://github.com/nhomble/scoop-bucket
+scoop install nhomble/fmq
+```
+
 ### From releases
 
 Download the latest binary from [GitHub Releases](https://github.com/nhomble/fmq/releases).
